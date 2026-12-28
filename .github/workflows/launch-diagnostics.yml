@@ -99,6 +99,10 @@ jobs:
 
           vams = Path("lib/src/main/java/com/lody/virtual/server/am/VActivityManagerService.java")
           s = vams.read_text()
+          import_anchor = "import com.lody.virtual.helper.utils.ComponentUtils;"
+          if s.count(import_anchor) != 1:
+              raise SystemExit("Could not locate VActivityManagerService imports")
+          s = s.replace(import_anchor, import_anchor + "\\nimport com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
           anchor = "    ProcessRecord startProcessIfNeedLocked(String processName, int userId, String packageName) {"
           if s.count(anchor) != 1:
               raise SystemExit("Could not uniquely locate startProcessIfNeedLocked")
