@@ -102,7 +102,7 @@ jobs:
           import_anchor = "import com.lody.virtual.helper.utils.ComponentUtils;"
           if s.count(import_anchor) != 1:
               raise SystemExit("Could not locate VActivityManagerService imports")
-          s = s.replace(import_anchor, import_anchor + "\\nimport com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
+          s = s.replace(import_anchor, import_anchor + chr(10) + "import com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
           anchor = "    ProcessRecord startProcessIfNeedLocked(String processName, int userId, String packageName) {"
           if s.count(anchor) != 1:
               raise SystemExit("Could not uniquely locate startProcessIfNeedLocked")
@@ -176,7 +176,7 @@ jobs:
           imp = "import com.lody.virtual.helper.utils.VLog;"
           if s.count(imp) != 1:
               raise SystemExit("Could not locate LoadingActivity imports")
-          s = s.replace(imp, imp + "\\nimport com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
+          s = s.replace(imp, imp + chr(10) + "import com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
           old = """                if (!isFinishing()) {
                               Toast.makeText(getApplicationContext(), getResources().getString(R.string.start_app_failed, packageName),
                                       Toast.LENGTH_SHORT).show();
