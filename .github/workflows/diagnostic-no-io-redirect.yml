@@ -1,0 +1,67 @@
+name: RiftBox No-IO-Redirect Diagnostic
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/diagnostic-no-io-redirect.yml'
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic-build:
+    name: Build diagnostic APK with storage redirection disabled
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out RiftBox project
+        uses: actions/checkout@v4
+
+      - name: Check out pinned VirtualApp engine
+        uses: actions/checkout@v4
+        with:
+          repository: ISEKHON/VirtualApp
+          ref: b3c634ad7941765df3da84a207aca94b7861afae
+          path: engine
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Disable storage redirection for this diagnostic build only
+        working-directory: engine
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("app/src/main/java/io/virtualapp/XApp.java")
+          source = path.read_text()
+          old = "VASettings.ENABLE_IO_REDIRECT = true;"
+          new = "VASettings.ENABLE_IO_REDIRECT = false;"
+          count = source.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected exactly one storage redirect setting, found {count}")
+          path.write_text(source.replace(old, new, 1))
+          if new not in path.read_text():
+              raise SystemExit("Diagnostic patch verification failed")
+          print("Verified: ENABLE_IO_REDIRECT is false in temporary CI checkout.")
+          PY
+
+      - name: Build diagnostic APK
+        working-directory: engine
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload diagnostic APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftBox-No-IO-Redirect-Diagnostic-APK
+          path: engine/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
