@@ -1,0 +1,220 @@
+name: RiftBox Launch Diagnostics Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/launch-diagnostics.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic-build:
+    name: Build RiftBox with launch failure report
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out RiftBox project
+        uses: actions/checkout@v4
+
+      - name: Check out pinned VirtualApp engine
+        uses: actions/checkout@v4
+        with:
+          repository: ISEKHON/VirtualApp
+          ref: b3c634ad7941765df3da84a207aca94b7861afae
+          path: engine
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Add launch diagnostics
+        working-directory: engine
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          helper = Path("lib/src/main/java/com/lody/virtual/helper/utils/LaunchDiagnostics.java")
+          helper.parent.mkdir(parents=True, exist_ok=True)
+          helper.write_text("""package com.lody.virtual.helper.utils;
+
+          import android.content.Context;
+          import android.os.Build;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.nio.charset.Charset;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public final class LaunchDiagnostics {
+              private static final String FILE_NAME = "riftbox_launch_diagnostics.txt";
+              private LaunchDiagnostics() {}
+
+              public static synchronized void reset(Context context, String packageName) {
+                  try {
+                      File file = new File(context.getFilesDir(), FILE_NAME);
+                      if (file.exists()) file.delete();
+                      record(context, "RiftBox virtual launch diagnostic");
+                      record(context, "Device: " + Build.MANUFACTURER + " " + Build.MODEL);
+                      record(context, "Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+                      record(context, "ABIs: " + java.util.Arrays.toString(Build.SUPPORTED_ABIS));
+                      record(context, "Package being launched: " + packageName);
+                  } catch (Throwable ignored) {}
+              }
+
+              public static synchronized void record(Context context, String message) {
+                  if (context == null) return;
+                  try {
+                      File file = new File(context.getFilesDir(), FILE_NAME);
+                      String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
+                      String line = stamp + " | " + message + "\\n";
+                      FileOutputStream out = new FileOutputStream(file, true);
+                      out.write(line.getBytes(Charset.forName("UTF-8")));
+                      out.close();
+                  } catch (Throwable ignored) {}
+              }
+
+              public static synchronized String read(Context context) {
+                  try {
+                      File file = new File(context.getFilesDir(), FILE_NAME);
+                      if (!file.exists()) return "No diagnostic report was created. The failure may have occurred before the virtual process manager was reached.";
+                      java.io.FileInputStream in = new java.io.FileInputStream(file);
+                      byte[] data = new byte[(int) file.length()];
+                      int count = in.read(data);
+                      in.close();
+                      return new String(data, 0, count, "UTF-8");
+                  } catch (Throwable e) {
+                      return "Could not read diagnostic report: " + e;
+                  }
+              }
+          }
+          """, encoding="utf-8")
+
+          vams = Path("lib/src/main/java/com/lody/virtual/server/am/VActivityManagerService.java")
+          s = vams.read_text()
+          anchor = "    ProcessRecord startProcessIfNeedLocked(String processName, int userId, String packageName) {"
+          if s.count(anchor) != 1:
+              raise SystemExit("Could not uniquely locate startProcessIfNeedLocked")
+          s = s.replace(anchor, anchor + """
+                  LaunchDiagnostics.reset(VirtualCore.get().getContext(), packageName);
+                  LaunchDiagnostics.record(VirtualCore.get().getContext(), "Requested virtual process: " + processName + ", userId=" + userId);
+          """, 1)
+          s = s.replace("""        if (ps == null || info == null) {
+                      return null;
+                  }""", """        if (ps == null || info == null) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "FAILED: PackageSetting=" + (ps != null) + ", ApplicationInfo=" + (info != null));
+                      return null;
+                  }""", 1)
+          s = s.replace("""        if (vpid == -1) {
+                      return null;
+                  }""", """        if (vpid == -1) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "FAILED: no free virtual stub process slot");
+                      return null;
+                  }""", 1)
+          s = s.replace("""        if (app != null) {
+                      app.pkgList.add(info.packageName);
+                  }
+                  return app;""", """        if (app != null) {
+                      app.pkgList.add(info.packageName);
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "Virtual process initialized. pid=" + app.pid + ", vpid=" + app.vpid);
+                  } else {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "FAILED: performStartProcessLocked returned null");
+                  }
+                  return app;""", 1)
+          old = """        Bundle res = ProviderCall.call(VASettings.getStubAuthority(vpid), "_VA_|_init_process_", null, extras);
+                  if (res == null) {
+                      return null;
+                  }
+                  int pid = res.getInt("_VA_|_pid_");
+                  IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
+                  attachClient(pid, clientBinder);
+                  return app;"""
+          new = """        LaunchDiagnostics.record(VirtualCore.get().getContext(), "Starting stub provider: " + VASettings.getStubAuthority(vpid));
+                  Bundle res;
+                  try {
+                      res = ProviderCall.call(VASettings.getStubAuthority(vpid), "_VA_|_init_process_", null, extras);
+                  } catch (Throwable e) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "EXCEPTION during stub provider initialization: " + android.util.Log.getStackTraceString(e));
+                      return null;
+                  }
+                  if (res == null) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "FAILED: stub ProviderCall returned null; virtual process did not initialize");
+                      return null;
+                  }
+                  int pid = res.getInt("_VA_|_pid_");
+                  IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
+                  if (clientBinder == null) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "FAILED: stub provider returned no client binder; pid=" + pid);
+                      return null;
+                  }
+                  try {
+                      attachClient(pid, clientBinder);
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "Stub provider returned process pid=" + pid + "; client attached");
+                  } catch (Throwable e) {
+                      LaunchDiagnostics.record(VirtualCore.get().getContext(), "EXCEPTION attaching virtual client: " + android.util.Log.getStackTraceString(e));
+                      return null;
+                  }
+                  return app;"""
+          if s.count(old) != 1:
+              raise SystemExit("Could not uniquely locate virtual process provider initialization")
+          s = s.replace(old, new, 1)
+          vams.write_text(s)
+
+          loading = Path("app/src/main/java/io/virtualapp/home/LoadingActivity.java")
+          s = loading.read_text()
+          imp = "import com.lody.virtual.helper.utils.VLog;"
+          if s.count(imp) != 1:
+              raise SystemExit("Could not locate LoadingActivity imports")
+          s = s.replace(imp, imp + "\\nimport com.lody.virtual.helper.utils.LaunchDiagnostics;", 1)
+          old = """                if (!isFinishing()) {
+                              Toast.makeText(getApplicationContext(), getResources().getString(R.string.start_app_failed, packageName),
+                                      Toast.LENGTH_SHORT).show();
+                          }
+                      });
+
+                      finish();"""
+          new = """                if (!isFinishing()) {
+                              final String report = LaunchDiagnostics.read(LoadingActivity.this);
+                              new AlertDialog.Builder(LoadingActivity.this)
+                                      .setTitle("RiftBox launch diagnostics")
+                                      .setMessage(report)
+                                      .setPositiveButton("Copy report", (dialog, which) -> {
+                                          android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                          if (clipboard != null) {
+                                              clipboard.setPrimaryClip(android.content.ClipData.newPlainText("RiftBox diagnostics", report));
+                                              Toast.makeText(LoadingActivity.this, "Report copied. Paste it into ChatGPT.", Toast.LENGTH_LONG).show();
+                                          }
+                                          finish();
+                                      })
+                                      .setNegativeButton("Close", (dialog, which) -> finish())
+                                      .setOnCancelListener(dialog -> finish())
+                                      .show();
+                          }
+                      });"""
+          if s.count(old) != 1:
+              raise SystemExit("Could not uniquely locate onOpenFailed callback")
+          s = s.replace(old, new, 1)
+          loading.write_text(s)
+          print("Launch diagnostics helper and failure report dialog installed.")
+          PY
+
+      - name: Build diagnostic APK
+        working-directory: engine
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload diagnostic APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftBox-Launch-Diagnostics-APK
+          path: engine/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
