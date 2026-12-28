@@ -1,0 +1,56 @@
+name: RiftBox Engine Baseline
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-build:
+    name: Build unmodified VirtualApp baseline
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out RiftBox project
+        uses: actions/checkout@v4
+
+      - name: Check out VirtualApp engine
+        uses: actions/checkout@v4
+        with:
+          repository: ISEKHON/VirtualApp
+          ref: main
+          path: engine
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build baseline APK
+        working-directory: engine
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Report APK size
+        if: success()
+        run: |
+          echo "## Baseline APK" >> "$GITHUB_STEP_SUMMARY"
+          find engine -type f -path '*/build/outputs/apk/*/*.apk' -print0 | while IFS= read -r -d '' apk; do
+            size=$(du -h "$apk" | cut -f1)
+            echo "- `$apk` — $size" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload baseline APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftBox-VirtualApp-Baseline-APK
+          path: engine/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
