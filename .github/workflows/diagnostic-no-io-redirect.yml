@@ -1,3 +1,4 @@
+ # Temporary diagnostic workflow; source engine is patched only in CI.
 name: RiftBox No-IO-Redirect Diagnostic
 
 on:
